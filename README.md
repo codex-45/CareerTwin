@@ -74,6 +74,30 @@ Two other network calls are not this language model:
 
 **The twin evolves.** Mock-interview results adjust skill strengths and role readiness, and every change is plotted on the dashboard timeline.
 
+## Naukri market skills (`/roadmap` → "Update Skills from Naukri")
+
+Analyses job postings, ranks the skills employers ask for, and grows CareerTwin's skill library beyond the 87 built-in skills.
+
+**How Naukri data is accessed.** Naukri has no public job-search API, and its Terms prohibit extracting data "using any automated process such as spiders, crawlers etc." without written authorisation from Info Edge. Its `robots.txt` also blocks AI crawlers. CareerTwin therefore **never scrapes naukri.com**. There are three sources:
+
+| Source | When to use it |
+|---|---|
+| **Authorised feed** | Set `NAUKRI_FEED_URL` (and optionally `NAUKRI_FEED_TOKEN`) to a feed you are licensed to use, such as a Naukri/Info Edge partner export or a licensed data provider. The server sends `GET <url>?role=&location=&q=&limit=200` and expects a JSON array of jobs, or `{ "jobs": [...] }`, with fields like `title`, `company`, `location`, `description`, `keySkills`, `preferredSkills`, `experience`, `url`. Common Naukri field names (`jobDescription`, `tagsAndSkills`, `placeholders`, `jdURL`) are also accepted. The token stays on the server. Requests time out after 15 s, are limited to one every 10 s, and handle `429 Retry-After`. |
+| **Paste / import** | Copy postings you opened on naukri.com into the box, separated by `---`. Fields such as `Job Title:`, `Company:`, `Location:`, `Experience:`, `Key Skills`, `URL:` are recognised. Naukri's "Key Skills" chip list is recognised too, with starred chips treated as preferred skills. A `.txt` or `.json` export is also accepted. |
+| **Demo data** | 11 fictional postings (one deliberate duplicate), always labelled **DEMO DATA** and never presented as fetched from Naukri. |
+
+**How skill extraction works.** Extraction is deterministic local TypeScript in `src/lib/market.ts`. Job text never goes to an LLM, and it is treated as data, never as instructions.
+
+1. Postings are sanitised (HTML, scripts and control characters removed, lengths capped, URLs restricted to http(s)), then deduplicated by URL, by title + company + location, and by description fingerprint. Role, location (with city aliases like Bengaluru/Bangalore) and keyword filters are then applied.
+2. Every posting is matched against the 87-skill base catalog and its aliases, your approved market skills, and a vocabulary of 87 real market skills that the base catalog lacks (Kafka, Snowflake, Playwright, Generative AI, Ansible, Grafana, domains such as BFSI…).
+3. Unknown terms from structured "Key Skills" lists and from phrases like "experience with X" are normalised. Versions are stripped and spellings unified (`Node.js` = `node js` = `NodeJS`). Generic phrases ("good communication", "B.Tech", "2+ years") are rejected.
+4. For each skill the engine computes how many postings mention it, the % of postings, trending status (≥25% of postings and at least 2), role association, high and low demand, and soft-skill asks.
+5. A new term is only *suggested* if it is in the vocabulary or appears in at least 2 postings. Terms seen once are shown but not suggested.
+
+**How the local catalog is updated.** `skills.ts` is never modified at runtime. Suggestions go to a **review queue**, and only the skills you approve become active. Active market skills are stored in the Zustand store (`market` in `careertwin-v1`, `localStorage`), each with its source, first-seen and last-updated dates, and demand. `withExtraSkills()` overlays them on the base catalog whenever the engine runs: twin building, the JD gap detector, and the roadmap's "Market demand" column. Base skills can never be overridden. Saved data is validated on load, and corrupt entries are dropped so the base catalog keeps working. A failed fetch never changes the library.
+
+Market skills are **recommendations, not skills you have**. Approving one only re-scans *your own* resume, GitHub and LinkedIn text. If you mention it there, it gets that evidence (for example "listed" means 🟡 Learning). Otherwise it shows as 🔴 Missing. Existing skill evidence and strengths are never changed. The market column is excluded from roadmap progress. Your resume and twin are never sent to Naukri or the feed; only the role, location and keyword filters are.
+
 ## Architecture
 
 ```
@@ -87,12 +111,15 @@ Next.js Route Handlers (/api/*)
  ├─ github    GitHub REST API → languages, repos, skills
  ├─ twin      rule engine builds twin → LLM enriches narrative
  ├─ ask / gap / interview / pitch / rewrite
+ ├─ jobs      authorised Naukri feed | pasted import | demo → sanitised, deduped postings
  └─ lib/llm   Gemini | OpenAI-compatible (Groq) | none → automatic fallback
 Core engine (src/lib, pure TypeScript, unit-testable)
  ├─ skills.ts     87 skills with 150+ aliases, implication graph (MySQL ⇒ SQL)
  ├─ roles.ts      10 role models (weighted skills, pillars), company flavours, learning guides
  ├─ engine.ts     parsing, evidence scoring, role fit, JD gap, 30-day plan, ATS, truth check, pitch
- └─ interview.ts  44-question bank × 4 levels, evaluator, adaptive state machine
+ ├─ interview.ts  44-question bank × 4 levels, evaluator, adaptive state machine
+ ├─ jobs.ts       posting sanitiser, Naukri paste/JSON parser, dedup, role/location filters
+ └─ market.ts     skill extraction, demand stats, market-skill catalog merge + validation
 ```
 
 **Hybrid design.** Scores are computed by the deterministic engine, so they're explainable and stable. The LLM adds language: narratives, plans, dynamic questions, rewrites and pitches. Prompts tell the LLM never to invent skills or numbers.
@@ -116,5 +143,6 @@ Core engine (src/lib, pure TypeScript, unit-testable)
 ## Testing
 
 ```bash
+npm test                 # unit tests: extraction, normalisation, frequency, dedup, catalog merge, /api/jobs
 node scripts/smoke.mjs   # exercises every API route against a running server
 ```

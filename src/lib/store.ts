@@ -3,8 +3,9 @@
 import { useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { readinessOf, roleFitScore, type RoadStatus } from "./engine";
+import { addMarketEvidence, readinessOf, roleFitScore, type RoadStatus } from "./engine";
 import { BANK } from "./interview";
+import { EMPTY_MARKET, mergeCatalog, sanitizeMarketState, toSkillDefs, type MarketReport, type MarketState } from "./market";
 import { ROLES } from "./roles";
 import type { DeliveryMetrics, GapReport, GithubSummary, PresenceMetrics, Twin, TwinInputs } from "./types";
 
@@ -30,6 +31,12 @@ interface State {
   setGap: (g: State["gap"]) => void;
   addInterview: (r: InterviewRecord) => void;
   setRoadStatus: (role: string, skill: string, s: RoadStatus | null) => void;
+  market: MarketState;
+  setMarketReport: (r: MarketReport) => void;
+  /** Activates reviewed skills; returns market skills newly found in the user's own inputs. */
+  approveMarketSkills: (keys: string[]) => string[];
+  dismissMarketSkills: (keys: string[]) => void;
+  removeMarketSkill: (key: string) => void;
   reset: () => void;
 }
 
@@ -68,11 +75,55 @@ export const useApp = create<State>()(
         else delete cur[skill];
         set({ roadmap: { ...get().roadmap, [role]: cur } });
       },
+      market: EMPTY_MARKET,
+      setMarketReport: (report) => {
+        const m = get().market;
+        const active = new Set(m.active.map((a) => a.key));
+        // Refresh demand numbers for skills already active; the latest update replaces the review queue.
+        const seen = new Map(report.rows.filter((r) => r.kind === "market").map((r) => [r.name, r]));
+        const refreshed = m.active.map((a) => {
+          const r = seen.get(a.name);
+          return r ? { ...a, jobs: r.jobs, share: r.share, roles: [...new Set([...a.roles, ...r.roles])], lastUpdated: report.at } : a;
+        });
+        const pending = mergeCatalog([], report.suggestions.filter((s) => !active.has(s.key)), report.at);
+        set({ market: { active: refreshed, pending, report, updatedAt: report.at } });
+      },
+      approveMarketSkills: (keys) => {
+        const m = get().market;
+        const chosen = m.pending.filter((p) => keys.includes(p.key));
+        const active = mergeCatalog(m.active, chosen);
+        set({ market: { ...m, active, pending: m.pending.filter((p) => !keys.includes(p.key)), loadError: undefined } });
+        const { twin, inputs, github } = get();
+        if (!twin || !chosen.length) return [];
+        const { twin: next, added } = addMarketEvidence(twin, inputs, github, toSkillDefs(chosen));
+        if (added.length) set({ twin: next });
+        return added;
+      },
+      dismissMarketSkills: (keys) => {
+        const m = get().market;
+        set({ market: { ...m, pending: m.pending.filter((p) => !keys.includes(p.key)) } });
+      },
+      removeMarketSkill: (key) => {
+        const m = get().market;
+        const gone = m.active.find((a) => a.key === key);
+        const twin = get().twin;
+        set({ market: { ...m, active: m.active.filter((a) => a.key !== key) } });
+        if (twin && gone) set({ twin: { ...twin, technical: twin.technical.filter((s) => !(s.market && s.name === gone.name)) } });
+      },
       reset: () => set({ inputs: EMPTY, twin: null, github: undefined, gap: undefined, interviews: [], roadmap: {} }),
     }),
-    { name: "careertwin-v1" },
+    {
+      name: "careertwin-v1",
+      merge: (persisted, current) => {
+        const p = (persisted ?? {}) as Partial<State>;
+        return { ...current, ...p, market: sanitizeMarketState(p.market) };
+      },
+    },
   ),
 );
+
+/** Active market-skill definitions to send with engine requests (names and aliases only). */
+export const marketSkillDefs = () => toSkillDefs(useApp.getState().market.active);
 
 const noop = () => () => {};
 export const useHydrated = () => useSyncExternalStore(noop, () => true, () => false);

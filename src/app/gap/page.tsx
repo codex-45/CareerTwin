@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { Badge, Button, Card, NeedTwin, PageHeader, ScoreRing, SourceTag } from "@/components/ui";
 import { SAMPLE_JD } from "@/lib/sample";
-import { api, useApp, useHydrated } from "@/lib/store";
+import { api, marketSkillDefs, useApp, useHydrated } from "@/lib/store";
 import type { GapReport } from "@/lib/types";
 
 const QUICK = ["Software Engineer – Google", "Cloud Engineer – Microsoft", "Backend Developer – Amazon", "AI Engineer – Startup", "Data Analyst – Deloitte"];
@@ -26,7 +26,7 @@ export default function GapPage() {
     setLoading(true);
     setErr(null);
     try {
-      const r = await api<GapReport & { source: string }>("/api/gap", { twin, jd: text });
+      const r = await api<GapReport & { source: string }>("/api/gap", { twin, jd: text, marketSkills: marketSkillDefs() });
       setGap({ ...r, jd: text });
     } catch (e) {
       setErr((e as Error).message);

@@ -8,7 +8,8 @@ export type SkillCategory =
   | "Data"
   | "CS Fundamentals"
   | "Mobile"
-  | "Tools";
+  | "Tools"
+  | "Domain";
 
 export const CATEGORIES: SkillCategory[] = [
   "Languages",
@@ -21,7 +22,7 @@ export const CATEGORIES: SkillCategory[] = [
   "CS Fundamentals",
 ];
 
-interface SkillDef {
+export interface SkillDef {
   name: string;
   cat: SkillCategory;
   aliases: string[];
@@ -162,18 +163,46 @@ export const IMPLIES: Record<string, string[]> = {
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-const COMPILED = SKILLS.map((s) => ({
-  def: s,
-  res: s.aliases
-    .filter((a) => !(s.re && a.length === 1))
-    .map((a) => new RegExp(`(?<![a-z0-9+#.])${escapeRe(a)}(?![a-z0-9+#])`, "g")),
-}));
+type Compiled = { def: SkillDef; res: RegExp[] };
+
+const compile = (defs: SkillDef[]): Compiled[] =>
+  defs.map((s) => ({
+    def: s,
+    res: s.aliases
+      .filter((a) => !(s.re && a.length === 1))
+      .map((a) => new RegExp(`(?<![a-z0-9+#.])${escapeRe(a)}(?![a-z0-9+#])`, "g")),
+  }));
+
+const COMPILED = compile(SKILLS);
+
+/* Market-skill overlay. The base catalog above is never mutated; extra skills are
+   only visible inside withExtraSkills(). The engine is synchronous, so a scoped
+   swap cannot leak between concurrent server requests. */
+let extraCompiled: Compiled[] = [];
+let extraByName = new Map<string, SkillDef>();
+
+export function withExtraSkills<T>(defs: SkillDef[] | undefined, fn: () => T): T {
+  if (!defs?.length) return fn();
+  const prev = [extraCompiled, extraByName] as const;
+  const fresh = defs.filter((d) => !SKILL_BY_NAME.has(d.name));
+  extraCompiled = compile(fresh);
+  extraByName = new Map(fresh.map((d) => [d.name, d]));
+  try {
+    return fn();
+  } finally {
+    [extraCompiled, extraByName] = prev;
+  }
+}
+
+/** Looks a skill up in the base catalog, then in the active market overlay. */
+export const skillDef = (name: string): SkillDef | undefined => SKILL_BY_NAME.get(name) ?? extraByName.get(name);
+export const isMarketSkill = (name: string) => !SKILL_BY_NAME.has(name) && extraByName.has(name);
 
 /** Returns skill name -> number of mentions. */
 export function detectSkills(text: string): Map<string, number> {
   const lower = text.toLowerCase();
   const out = new Map<string, number>();
-  for (const { def, res } of COMPILED) {
+  for (const { def, res } of [...COMPILED, ...extraCompiled]) {
     let count = 0;
     for (const re of res) count += (lower.match(re) || []).length;
     if (def.re) count += (text.match(new RegExp(def.re.source, "gm")) || []).length;

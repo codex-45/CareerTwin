@@ -1,14 +1,16 @@
 import { buildTwin } from "@/lib/engine";
 import { COACH_SYSTEM, llmJSON } from "@/lib/llm";
+import { sanitizeCatalog, toSkillDefs } from "@/lib/market";
 import { ROLE_BY_ID } from "@/lib/roles";
+import { withExtraSkills } from "@/lib/skills";
 import type { GithubSummary, Twin, TwinInputs } from "@/lib/types";
 
 export async function POST(req: Request) {
-  const { inputs, github, prev } = (await req.json()) as { inputs: TwinInputs; github?: GithubSummary; prev?: Twin | null };
+  const { inputs, github, prev, marketSkills } = (await req.json()) as { inputs: TwinInputs; github?: GithubSummary; prev?: Twin | null; marketSkills?: unknown };
   if (!inputs?.resumeText?.trim() && !inputs?.skillsText?.trim() && !github) {
     return Response.json({ error: "Provide a resume, skills or a GitHub profile." }, { status: 400 });
   }
-  const twin = buildTwin(inputs, github, prev);
+  const twin = withExtraSkills(toSkillDefs(sanitizeCatalog(marketSkills).catalog), () => buildTwin(inputs, github, prev));
 
   const ai = await llmJSON<{ headline: string; summary: string; archetype: string; strengths: string[]; weakAreas: string[]; soft: string[] }>(
     COACH_SYSTEM,

@@ -1,11 +1,13 @@
 import { gapReport } from "@/lib/engine";
 import { COACH_SYSTEM, llmJSON } from "@/lib/llm";
+import { sanitizeCatalog, toSkillDefs } from "@/lib/market";
+import { withExtraSkills } from "@/lib/skills";
 import type { PlanWeek, Twin } from "@/lib/types";
 
 export async function POST(req: Request) {
-  const { twin, jd } = (await req.json()) as { twin: Twin; jd: string };
+  const { twin, jd, marketSkills } = (await req.json()) as { twin: Twin; jd: string; marketSkills?: unknown };
   if (!jd?.trim()) return Response.json({ error: "Paste a job description or title" }, { status: 400 });
-  const report = gapReport(twin, jd);
+  const report = withExtraSkills(toSkillDefs(sanitizeCatalog(marketSkills).catalog), () => gapReport(twin, jd));
 
   const missing = report.items.filter((i) => i.status !== "evidenced").map((i) => `${i.name} (${i.status}, weight ${i.weight})`);
   const ai = await llmJSON<{ plan: PlanWeek[]; verdict: string }>(

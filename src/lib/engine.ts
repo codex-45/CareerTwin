@@ -1,4 +1,4 @@
-import { CATEGORIES, IMPLIES, SKILL_BY_NAME, SOFT_SKILLS, detectSkills } from "./skills";
+import { CATEGORIES, IMPLIES, SKILL_BY_NAME, SOFT_SKILLS, detectSkills, isMarketSkill, skillDef, withExtraSkills, type SkillDef } from "./skills";
 import { ROLES, ROLE_BY_ID, detectCompany, detectRole, guideFor, type RoleDef } from "./roles";
 import type {
   Evidence,
@@ -171,8 +171,8 @@ export function buildTwin(inp: TwinInputs, github?: GithubSummary, prev?: Twin |
   const map = new Map<string, TwinSkill>();
   for (const [ev, text] of sources) {
     for (const [name, count] of detectSkills(text)) {
-      const def = SKILL_BY_NAME.get(name)!;
-      const s = map.get(name) ?? { name, category: def.cat, strength: 0, evidence: [], mentions: 0 };
+      const def = skillDef(name)!;
+      const s = map.get(name) ?? { name, category: def.cat, strength: 0, evidence: [], mentions: 0, ...(isMarketSkill(name) ? { market: true } : {}) };
       if (!s.evidence.includes(ev)) s.evidence.push(ev);
       s.mentions += count;
       map.set(name, s);
@@ -214,7 +214,7 @@ export function buildTwin(inp: TwinInputs, github?: GithubSummary, prev?: Twin |
       }
     }
   }
-  const technical = [...map.values()].filter((s) => s.category !== "Tools" || s.name === "Git").sort((a, b) => b.strength - a.strength);
+  const technical = [...map.values()].filter((s) => s.category !== "Tools" || s.name === "Git" || s.market).sort((a, b) => b.strength - a.strength);
 
   const allText = [resume, inp.linkedinText, inp.projectsText].join("\n");
   const soft = SOFT_SKILLS.filter((s) => s.cues.test(allText)).map((s) => s.name);
@@ -304,6 +304,20 @@ export function buildTwin(inp: TwinInputs, github?: GithubSummary, prev?: Twin |
     aiEnhanced: false,
     rawText: resume,
   };
+}
+
+/**
+ * Re-scans the twin's own inputs for newly activated market skills. Only skills the
+ * twin does not already have are added, so existing evidence and strengths are untouched,
+ * and a market skill only appears when the user's own text mentions it.
+ */
+export function addMarketEvidence(twin: Twin, inp: TwinInputs, github: GithubSummary | undefined, defs: SkillDef[]): { twin: Twin; added: string[] } {
+  const names = new Set(defs.map((d) => d.name));
+  const have = new Set(twin.technical.map((s) => s.name));
+  const scanned = withExtraSkills(defs, () => buildTwin(inp, github, null));
+  const fresh = scanned.technical.filter((s) => s.market && names.has(s.name) && !have.has(s.name));
+  if (!fresh.length) return { twin, added: [] };
+  return { twin: { ...twin, technical: [...twin.technical, ...fresh].sort((a, b) => b.strength - a.strength) }, added: fresh.map((s) => s.name) };
 }
 
 export const readinessOf = (twin: Twin) => roleFitScore(twin.technical, ROLE_BY_ID.get(twin.targetRole) ?? ROLES[0]);
@@ -590,18 +604,29 @@ export function offlineAnswer(twin: Twin, q: string): string {
 
 export type RoadStatus = "learned" | "learning" | "missing";
 
-export function roadmapFor(twin: Twin, roleId: string, overrides: Record<string, RoadStatus> = {}) {
+export interface MarketDemandSkill {
+  name: string;
+  share: number;
+  roles: string[];
+}
+
+export function roadmapFor(twin: Twin, roleId: string, overrides: Record<string, RoadStatus> = {}, market: MarketDemandSkill[] = []) {
   const role = ROLE_BY_ID.get(roleId) ?? ROLES[0];
   const by = new Map(twin.technical.map((s) => [s.name, s]));
-  const pillars = role.pillars.map((p) => ({
-    name: p.name,
-    skills: p.skills.map((name) => {
-      const s = by.get(name);
-      const auto: RoadStatus = !s ? "missing" : statusOf(s) === "evidenced" && s.strength >= 55 ? "learned" : "learning";
-      return { name, status: overrides[name] ?? auto, auto };
-    }),
-  }));
+  const node = (name: string) => {
+    const s = by.get(name);
+    const auto: RoadStatus = !s ? "missing" : statusOf(s) === "evidenced" && s.strength >= 55 ? "learned" : "learning";
+    return { name, status: overrides[name] ?? auto, auto };
+  };
+  const pillars = role.pillars.map((p) => ({ name: p.name, skills: p.skills.map(node) }));
   const all = pillars.flatMap((p) => p.skills);
   const progress = Math.round(((all.filter((s) => s.status === "learned").length + 0.5 * all.filter((s) => s.status === "learning").length) / all.length) * 100);
-  return { role, pillars, progress, next: all.filter((s) => s.status === "missing").slice(0, 3).map((s) => s.name) };
+  // Market-demand skills are recommendations: kept out of progress so they never inflate readiness.
+  const inTree = new Set(all.map((s) => s.name));
+  const marketSkills = market
+    .filter((m) => m.roles.includes(role.id) && !inTree.has(m.name))
+    .sort((a, b) => b.share - a.share)
+    .slice(0, 4)
+    .map((m) => ({ ...node(m.name), share: m.share }));
+  return { role, pillars, progress, next: all.filter((s) => s.status === "missing").slice(0, 3).map((s) => s.name), market: marketSkills };
 }

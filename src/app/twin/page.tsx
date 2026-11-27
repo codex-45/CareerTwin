@@ -22,7 +22,7 @@ import { useEffect, useRef, useState } from "react";
 import { Badge, Button, Card, Markdown, PageHeader, SourceTag, Tabs, scoreColor, useLoadDemo } from "@/components/ui";
 import { readinessOf, statusOf } from "@/lib/engine";
 import { ROLES, ROLE_BY_ID } from "@/lib/roles";
-import { api, useApp, useHydrated } from "@/lib/store";
+import { api, marketSkillDefs, useApp, useHydrated } from "@/lib/store";
 import type { Evidence, GithubSummary, Twin } from "@/lib/types";
 
 type Tab = "build" | "profile" | "ask";
@@ -108,7 +108,7 @@ function BuildForm({ onDone }: { onDone: () => void }) {
     setBusy("build");
     setErr(null);
     try {
-      setTwin(await api<Twin>("/api/twin", { inputs, github, prev: twin }));
+      setTwin(await api<Twin>("/api/twin", { inputs, github, prev: twin, marketSkills: marketSkillDefs() }));
       onDone();
     } catch (e) {
       setErr((e as Error).message);

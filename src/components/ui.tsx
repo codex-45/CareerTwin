@@ -4,7 +4,7 @@ import clsx from "clsx";
 import { Loader2, Sparkles, Cpu, UserRound } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
-import { useApp, api } from "@/lib/store";
+import { useApp, api, marketSkillDefs } from "@/lib/store";
 import { SAMPLE_CERTS, SAMPLE_LINKEDIN, SAMPLE_RESUME } from "@/lib/sample";
 import type { Twin } from "@/lib/types";
 
@@ -186,7 +186,7 @@ export function useLoadDemo() {
     setInputs(inputs);
     setGithub(undefined);
     try {
-      setTwin(await api<Twin>("/api/twin", { inputs, prev: null }));
+      setTwin(await api<Twin>("/api/twin", { inputs, prev: null, marketSkills: marketSkillDefs() }));
     } finally {
       setLoading(false);
     }

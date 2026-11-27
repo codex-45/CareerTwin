@@ -4,8 +4,10 @@ import clsx from "clsx";
 import { Briefcase, Building2, FolderKanban, Map } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
+import { MarketSkills } from "@/components/MarketSkills";
 import { Card, NeedTwin, PageHeader, ScoreRing } from "@/components/ui";
 import { roadmapFor, type RoadStatus } from "@/lib/engine";
+import { demandFor } from "@/lib/market";
 import { ROLES, guideFor } from "@/lib/roles";
 import { useApp, useHydrated } from "@/lib/store";
 
@@ -18,15 +20,22 @@ const CYCLE: RoadStatus[] = ["missing", "learning", "learned"];
 
 export default function RoadmapPage() {
   const hydrated = useHydrated();
-  const { twin, roadmap, setRoadStatus } = useApp();
+  const { twin, roadmap, setRoadStatus, market } = useApp();
   const [roleId, setRoleId] = useState<string | null>(null);
 
   if (!hydrated) return null;
-  if (!twin) return <NeedTwin feature="The Career Roadmap" />;
+  if (!twin)
+    return (
+      <div className="space-y-8">
+        <NeedTwin feature="The Career Roadmap" />
+        <MarketSkills />
+      </div>
+    );
 
   const id = roleId ?? twin.targetRole;
-  const map = roadmapFor(twin, id, roadmap[id]);
-  const cols = map.pillars.length;
+  const map = roadmapFor(twin, id, roadmap[id], demandFor(market.active));
+  const columns = [...map.pillars.map((p) => ({ ...p, market: false })), ...(map.market.length ? [{ name: "Market demand", skills: map.market, market: true }] : [])];
+  const cols = columns.length;
   const projectsDone = map.progress >= 70;
 
   return (
@@ -49,18 +58,22 @@ export default function RoadmapPage() {
             <div className="h-px bg-violet-400/50" style={{ width: `${((cols - 1) / cols) * 100}%` }} />
           </div>
           <div className="grid gap-4" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
-            {map.pillars.map((p) => (
+            {columns.map((p) => (
               <div key={p.name} className="flex flex-col items-center">
                 <div className="h-5 w-px bg-violet-400/50" />
-                <div className="w-full rounded-xl border border-white/15 bg-white/5 py-2 text-center text-sm font-semibold text-white">{p.name}</div>
+                <div className={clsx("w-full rounded-xl border py-2 text-center text-sm font-semibold text-white", p.market ? "border-cyan-400/30 bg-cyan-500/10" : "border-white/15 bg-white/5")}>
+                  {p.name}
+                  {p.market && <div className="text-[10px] font-normal text-cyan-200/80">from Naukri postings · not counted in progress</div>}
+                </div>
                 <div className="h-3 w-px bg-white/15" />
                 <div className="w-full space-y-2">
                   {p.skills.map((s) => {
                     const st = STYLE[s.status];
+                    const share = "share" in s ? ` · in ${s.share}% of postings` : "";
                     return (
                       <button
                         key={s.name}
-                        title={`${st.label}${s.status !== s.auto ? " (manual)" : " (auto-detected)"} · Resource: ${guideFor(s.name).resource}`}
+                        title={`${st.label}${s.status !== s.auto ? " (manual)" : " (auto-detected)"}${share} · Resource: ${guideFor(s.name).resource}`}
                         onClick={() => {
                           const nextIdx = (CYCLE.indexOf(s.status) + 1) % CYCLE.length;
                           const nextSt = CYCLE[nextIdx];
@@ -117,6 +130,10 @@ export default function RoadmapPage() {
             </Link>
           </Card>
         </div>
+      </div>
+
+      <div className="mt-8">
+        <MarketSkills defaultRole={id} />
       </div>
     </div>
   );

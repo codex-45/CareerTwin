@@ -9,6 +9,8 @@ export interface TwinSkill {
   strength: number;
   evidence: Evidence[];
   mentions: number;
+  /** Came from the market-skill overlay rather than the base catalog. */
+  market?: boolean;
 }
 
 export interface TwinProject {
