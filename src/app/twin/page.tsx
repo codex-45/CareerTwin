@@ -18,6 +18,7 @@ import {
   Target,
   UserRound,
 } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { Badge, Button, Card, Markdown, PageHeader, SourceTag, Tabs, scoreColor, useLoadDemo } from "@/components/ui";
 import { readinessOf, statusOf } from "@/lib/engine";
@@ -256,6 +257,7 @@ function Branch({ icon: Icon, title, children, last }: { icon: React.ElementType
 }
 
 function ProfileTree({ twin }: { twin: Twin }) {
+  const jobicyActive = useApp((s) => s.jobicy.active);
   const target = ROLE_BY_ID.get(twin.targetRole);
   const readiness = readinessOf(twin);
   return (
@@ -288,6 +290,7 @@ function ProfileTree({ twin }: { twin: Twin }) {
                 >
                   <div className="flex items-center gap-1.5 text-slate-100">
                     {s.name} <span style={{ color: scoreColor(s.strength) }}>{s.strength}</span>
+                    {s.market && <span className="rounded bg-cyan-500/15 px-1 text-[9px] text-cyan-200">market</span>}
                   </div>
                   <div className="text-[10px] text-slate-500">{s.evidence.map((e) => EV_LABEL[e]).join(" · ")}</div>
                 </div>
@@ -392,6 +395,28 @@ function ProfileTree({ twin }: { twin: Twin }) {
             Each skill&apos;s strength comes from <b className="text-slate-200">evidence</b>, not keywords: listed only (30) → used in a project (+25) → work experience (+22) → GitHub repos (+14) → certification (+10).
             Mock-interview results raise or lower strengths over time, so your twin evolves with you.
           </p>
+        </Card>
+        <Card
+          title="Market Skill Catalog"
+          action={
+            <Link href="/roadmap#jobicy-market" className="text-xs text-violet-300 hover:text-violet-200">
+              Update from Jobicy →
+            </Link>
+          }
+        >
+          {jobicyActive.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {jobicyActive.map((m) => (
+                <Badge key={m.id} tone="cyan">
+                  {m.name} · {m.demandPercentage}%
+                </Badge>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-slate-400">
+              Using CareerTwin&apos;s 87 base skills. Fetch remote postings from Jobicy on the Roadmap page to discover and approve new market skills.
+            </p>
+          )}
         </Card>
       </div>
     </div>

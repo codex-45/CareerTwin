@@ -23,6 +23,7 @@ export default function Dashboard() {
   const hydrated = useHydrated();
   const twin = useApp((s) => s.twin);
   const interviews = useApp((s) => s.interviews);
+  const jobicy = useApp((s) => s.jobicy);
   const demo = useLoadDemo();
 
   if (!hydrated) return null;
@@ -78,6 +79,11 @@ export default function Dashboard() {
             <Badge tone="violet">{twin.archetype}</Badge>
             <Badge tone="cyan">Target: {target?.title}</Badge>
             {twin.aiEnhanced && <Badge tone="green">AI-enhanced</Badge>}
+            <Link href="/roadmap#jobicy-market">
+              <Badge tone="slate">
+                Market catalog: {87 + jobicy.active.length} skills ({jobicy.active.length} approved)
+              </Badge>
+            </Link>
           </div>
         </div>
         <Link href="/twin" className="text-sm text-violet-300 hover:text-violet-200">

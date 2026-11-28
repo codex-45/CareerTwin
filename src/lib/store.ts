@@ -6,7 +6,17 @@ import { persist } from "zustand/middleware";
 import { addMarketEvidence, readinessOf, roleFitScore, type RoadStatus } from "./engine";
 import { BANK } from "./interview";
 import { EMPTY_MARKET, mergeCatalog, sanitizeMarketState, toSkillDefs, type MarketReport, type MarketState } from "./market";
+import {
+  dynamicSkillsToDefs,
+  EMPTY_JOBICY_STATE,
+  mergeDynamicCatalog,
+  sanitizeJobicyState,
+  type JobicyCachedResult,
+  type JobicyMarketAnalysis,
+  type JobicyMarketState,
+} from "./marketSkills";
 import { ROLES } from "./roles";
+import type { SkillDef } from "./skills";
 import type { DeliveryMetrics, GapReport, GithubSummary, PresenceMetrics, Twin, TwinInputs } from "./types";
 
 export interface InterviewRecord {
@@ -37,6 +47,12 @@ interface State {
   approveMarketSkills: (keys: string[]) => string[];
   dismissMarketSkills: (keys: string[]) => void;
   removeMarketSkill: (key: string) => void;
+  jobicy: JobicyMarketState;
+  setJobicyAnalysis: (analysis: JobicyMarketAnalysis, cache?: JobicyCachedResult) => void;
+  approveJobicySkills: (ids: string[]) => string[];
+  rejectJobicySkills: (ids: string[]) => void;
+  removeJobicySkill: (id: string) => void;
+  clearRejectedJobicySkills: () => void;
   reset: () => void;
 }
 
@@ -79,7 +95,6 @@ export const useApp = create<State>()(
       setMarketReport: (report) => {
         const m = get().market;
         const active = new Set(m.active.map((a) => a.key));
-        // Refresh demand numbers for skills already active; the latest update replaces the review queue.
         const seen = new Map(report.rows.filter((r) => r.kind === "market").map((r) => [r.name, r]));
         const refreshed = m.active.map((a) => {
           const r = seen.get(a.name);
@@ -110,20 +125,117 @@ export const useApp = create<State>()(
         set({ market: { ...m, active: m.active.filter((a) => a.key !== key) } });
         if (twin && gone) set({ twin: { ...twin, technical: twin.technical.filter((s) => !(s.market && s.name === gone.name)) } });
       },
+      jobicy: EMPTY_JOBICY_STATE,
+      setJobicyAnalysis: (analysis, cache) => {
+        const j = get().jobicy;
+        const activeIds = new Set(j.active.map((a) => a.id));
+        const rejectedSet = new Set(j.rejectedIds);
+        const seen = new Map(analysis.rows.filter((r) => r.origin === "approved-market").map((r) => [r.id, r]));
+        const refreshed = j.active.map((a) => {
+          const row = seen.get(a.id);
+          return row
+            ? {
+                ...a,
+                jobCount: row.jobCount,
+                demandPercentage: row.demandPercentage,
+                distinctCompanyCount: row.distinctCompanyCount,
+                associatedCategories: [...new Set([...a.associatedCategories, ...row.associatedCategories.map((c) => c.name)])].slice(0, 10),
+                roles: [...new Set([...a.roles, ...row.roles])],
+                lastUpdated: analysis.at,
+              }
+            : a;
+        });
+        const pending = mergeDynamicCatalog(
+          [],
+          analysis.suggestions.filter((s) => !activeIds.has(s.id) && !rejectedSet.has(s.id)),
+          analysis.at,
+        );
+        set({
+          jobicy: {
+            ...j,
+            active: refreshed,
+            pending,
+            analysis,
+            cache: cache ?? j.cache,
+            updatedAt: analysis.at,
+            loadError: undefined,
+          },
+        });
+      },
+      approveJobicySkills: (ids) => {
+        const j = get().jobicy;
+        const idSet = new Set(ids);
+        const chosen = j.pending
+          .filter((p) => idSet.has(p.id))
+          .map((p) => ({ ...p, approvalStatus: "Approved" as const }));
+        if (!chosen.length) return [];
+        const active = mergeDynamicCatalog(j.active, chosen);
+        set({
+          jobicy: {
+            ...j,
+            active,
+            pending: j.pending.filter((p) => !idSet.has(p.id)),
+            rejectedIds: j.rejectedIds.filter((id) => !idSet.has(id)),
+            loadError: undefined,
+          },
+        });
+        const { twin, inputs, github } = get();
+        if (!twin) return [];
+        // Only scans user's own resume/GitHub/LinkedIn for the newly approved skills;
+        // never alters existing proficiency or marks unmentioned skills as proven.
+        const { twin: next, added } = addMarketEvidence(twin, inputs, github, dynamicSkillsToDefs(chosen));
+        if (added.length) set({ twin: next });
+        return added;
+      },
+      rejectJobicySkills: (ids) => {
+        const j = get().jobicy;
+        const idSet = new Set(ids);
+        set({
+          jobicy: {
+            ...j,
+            pending: j.pending.filter((p) => !idSet.has(p.id)),
+            rejectedIds: [...new Set([...j.rejectedIds, ...ids])],
+          },
+        });
+      },
+      removeJobicySkill: (id) => {
+        const j = get().jobicy;
+        const gone = j.active.find((a) => a.id === id);
+        const twin = get().twin;
+        set({ jobicy: { ...j, active: j.active.filter((a) => a.id !== id) } });
+        if (twin && gone) {
+          set({ twin: { ...twin, technical: twin.technical.filter((s) => !(s.market && s.name === gone.name)) } });
+        }
+      },
+      clearRejectedJobicySkills: () => {
+        const j = get().jobicy;
+        set({ jobicy: { ...j, rejectedIds: [] } });
+      },
       reset: () => set({ inputs: EMPTY, twin: null, github: undefined, gap: undefined, interviews: [], roadmap: {} }),
     }),
     {
       name: "careertwin-v1",
       merge: (persisted, current) => {
         const p = (persisted ?? {}) as Partial<State>;
-        return { ...current, ...p, market: sanitizeMarketState(p.market) };
+        return {
+          ...current,
+          ...p,
+          market: sanitizeMarketState(p.market),
+          jobicy: sanitizeJobicyState(p.jobicy),
+        };
       },
     },
   ),
 );
 
-/** Active market-skill definitions to send with engine requests (names and aliases only). */
-export const marketSkillDefs = () => toSkillDefs(useApp.getState().market.active);
+/** Active market-skill definitions (Jobicy + legacy catalog) to send with engine requests. */
+export const marketSkillDefs = (): SkillDef[] => {
+  const { market, jobicy } = useApp.getState();
+  const byName = new Map<string, SkillDef>();
+  for (const d of toSkillDefs(market.active)) byName.set(d.name, d);
+  for (const d of dynamicSkillsToDefs(jobicy.active)) byName.set(d.name, d);
+  return [...byName.values()];
+};
 
 const noop = () => () => {};
 export const useHydrated = () => useSyncExternalStore(noop, () => true, () => false);

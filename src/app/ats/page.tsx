@@ -5,13 +5,14 @@ import { Ban, Check, CircleDashed, ScanSearch, X } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Badge, Bar, Card, NeedTwin, PageHeader, ScoreRing } from "@/components/ui";
-import { atsSimulate } from "@/lib/engine";
+import { atsSimulate, statusOf } from "@/lib/engine";
 import { useApp, useHydrated } from "@/lib/store";
 
 export default function AtsPage() {
   const hydrated = useHydrated();
   const twin = useApp((s) => s.twin);
   const gap = useApp((s) => s.gap);
+  const jobicyActive = useApp((s) => s.jobicy.active);
   const sim = useMemo(() => (twin ? atsSimulate(twin) : null), [twin]);
   const [sel, setSel] = useState<string | null>(null);
 
@@ -19,6 +20,10 @@ export default function AtsPage() {
   if (!twin || !sim) return <NeedTwin feature="The ATS Simulator" />;
 
   const row = sim.rows.find((r) => r.id === (sel ?? sim.rows[0].id))!;
+  const twinBySkill = new Map(twin.technical.map((s) => [s.name, s]));
+  const roleMarketKeywords = jobicyActive
+    .filter((m) => m.roles.includes(row.id))
+    .map((m) => ({ name: m.name, demand: m.demandPercentage, status: statusOf(twinBySkill.get(m.name)) }));
 
   return (
     <div className="fade-up">
@@ -119,6 +124,21 @@ export default function AtsPage() {
           </Link>{" "}
           instead.
         </div>
+        {roleMarketKeywords.length > 0 && (
+          <div className="mt-4 rounded-xl border border-cyan-400/20 bg-cyan-500/[0.05] p-4">
+            <div className="text-xs font-semibold uppercase tracking-wider text-cyan-200">Approved Jobicy market keywords for {row.title}</div>
+            <p className="mt-1 text-[11px] text-slate-400">
+              These approved market skills appeared in Jobicy postings for this role. Only skills evidenced in your resume/GitHub show as proven.
+            </p>
+            <div className="mt-2.5 flex flex-wrap gap-1.5">
+              {roleMarketKeywords.map((k) => (
+                <Badge key={k.name} tone={k.status === "evidenced" ? "green" : k.status === "listed" ? "amber" : "red"}>
+                  {k.name} · {k.demand}% ({k.status})
+                </Badge>
+              ))}
+            </div>
+          </div>
+        )}
       </Card>
     </div>
   );

@@ -1,305 +1,554 @@
 "use client";
 
 import clsx from "clsx";
-import { AlertTriangle, CheckCircle2, ExternalLink, FileUp, Flame, Library, RefreshCw, TrendingUp, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  BarChart3,
+  Building2,
+  Check,
+  CheckCircle2,
+  Database,
+  ExternalLink,
+  Globe,
+  Layers,
+  Library,
+  RefreshCw,
+  RotateCcw,
+  ShieldAlert,
+  Sparkles,
+  X,
+} from "lucide-react";
+import { useRef, useState } from "react";
 import { Badge, Bar, Button, Card } from "@/components/ui";
-import type { JobFilters, JobPosting, JobSource } from "@/lib/jobs";
-import { ROLE_OPTIONS, analyzeMarket, type MarketRow } from "@/lib/market";
-import { ROLE_BY_ID } from "@/lib/roles";
+import {
+  analyzeJobicyMarket,
+  isJobicyCacheFresh,
+  JOBICY_ATTRIBUTION,
+  JOBICY_CATEGORIES,
+  JOBICY_LIMIT_OPTIONS,
+  JOBICY_LOCATIONS,
+  JOBICY_MOCK_FIXTURES,
+  jobicyQueryKey,
+  type DynamicMarketSkill,
+  type JobicyCachedResult,
+  type JobicyDemandRow,
+  type JobicyFetchFilters,
+  type JobicyJobRecord,
+} from "@/lib/marketSkills";
 import { useApp } from "@/lib/store";
 
-type Mode = "feed" | "import" | "demo";
 type Phase = { step: string; pct: number } | null;
+type TopView = 10 | 20 | "all";
 
-const SOURCE_LABEL: Record<JobSource, string> = { "naukri-feed": "Naukri (authorised feed)", "naukri-import": "Naukri postings you imported", demo: "Demo data (not from Naukri)" };
+const fmtDate = (iso?: string) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "never");
 
-const fmt = (iso?: string) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "never");
+function defaultCategoryForRole(role?: string): string {
+  if (!role) return "engineering";
+  if (["data-analyst", "data-scientist", "ml-engineer", "ai-engineer"].includes(role)) return "data-science";
+  if (role === "cloud") return "admin";
+  return "engineering";
+}
 
 export function MarketSkills({ defaultRole }: { defaultRole?: string }) {
-  const { market, setMarketReport, approveMarketSkills, dismissMarketSkills, removeMarketSkill } = useApp();
-  const [feed, setFeed] = useState<{ feedConfigured: boolean; policy: string } | null>(null);
-  const [mode, setMode] = useState<Mode | null>(null);
-  const [role, setRole] = useState(defaultRole ?? "");
-  const [location, setLocation] = useState("");
-  const [keywords, setKeywords] = useState("");
-  const [paste, setPaste] = useState("");
+  const { jobicy, setJobicyAnalysis, approveJobicySkills, rejectJobicySkills, removeJobicySkill, clearRejectedJobicySkills } = useApp();
+
+  const [industry, setIndustry] = useState<string>(() => defaultCategoryForRole(defaultRole));
+  const [geo, setGeo] = useState<string>("");
+  const [tag, setTag] = useState<string>("");
+  const [limit, setLimit] = useState<number>(50);
   const [phase, setPhase] = useState<Phase>(null);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ tone: "success" | "info"; text: string } | null>(null);
   const [picked, setPicked] = useState<Set<string> | null>(null);
-  const [showAll, setShowAll] = useState(false);
+  const [topView, setTopView] = useState<TopView>(10);
   const busy = useRef(false);
 
-  useEffect(() => {
-    fetch("/api/jobs")
-      .then((r) => r.json())
-      .then(setFeed)
-      .catch(() => setFeed({ feedConfigured: false, policy: "The CareerTwin server could not be reached." }));
-  }, []);
+  const analysis = jobicy.analysis;
+  const selected = picked ?? new Set(jobicy.pending.map((p) => p.id));
 
-  const activeMode: Mode = mode ?? (feed?.feedConfigured ? "feed" : "import");
-  const report = market.report;
-  const selected = picked ?? new Set(market.pending.map((p) => p.key));
+  const runAnalysis = async (
+    jobs: JobicyJobRecord[],
+    stats: { received: number; duplicates: number; missingDescription: number },
+    filters: JobicyFetchFilters,
+    opts: { isMock: boolean; cache?: JobicyCachedResult; fromCache?: boolean },
+  ) => {
+    setPhase({ step: "Processing job descriptions…", pct: 35 });
+    await new Promise((r) => setTimeout(r, 30));
 
-  const run = async () => {
+    setPhase({ step: "Extracting skills locally…", pct: 58 });
+    await new Promise((r) => setTimeout(r, 30));
+
+    setPhase({ step: "Comparing against CareerTwin's 87 existing skills…", pct: 78 });
+    const result = analyzeJobicyMarket(jobs, {
+      approved: jobicy.active,
+      filters,
+      duplicatesRemoved: stats.duplicates,
+      totalRetrieved: stats.received,
+      isMock: opts.isMock,
+    });
+
+    setPhase({ step: "Updating market statistics…", pct: 95 });
+    setJobicyAnalysis(result, opts.cache);
+    setPicked(null);
+
+    if (result.uniqueJobsAnalyzed === 0) {
+      setNotice({
+        tone: "info",
+        text: "Jobicy returned 0 jobs matching these filters. Your existing skills and dynamic catalog were kept unchanged.",
+      });
+      return;
+    }
+
+    const parts: string[] = [];
+    if (opts.isMock) parts.push("Loaded offline mock fixtures (NOT live Jobicy data).");
+    else if (opts.fromCache) parts.push("Loaded cached Jobicy snapshot (use Force refresh for a live call).");
+    else parts.push(`Fetched ${result.uniqueJobsAnalyzed} unique remote postings from Jobicy.`);
+
+    if (result.duplicatesRemoved > 0) parts.push(`${result.duplicatesRemoved} duplicate${result.duplicatesRemoved === 1 ? "" : "s"} removed.`);
+    if (result.jobsWithoutDescriptions > 0) parts.push(`${result.jobsWithoutDescriptions} lacked full descriptions.`);
+    if (result.totalDistinctSkills === 0) parts.push("No recognizable skills were detected in these postings.");
+    else if (result.newSkillsDiscovered === 0) parts.push("No new skills discovered outside your active catalog.");
+    else parts.push(`${result.newSkillsDiscovered} new skill${result.newSkillsDiscovered === 1 ? "" : "s"} awaiting your review.`);
+
+    setNotice({ tone: "success", text: parts.join(" ") });
+  };
+
+  const fetchFromJobicy = async (forceRefresh = false) => {
     if (busy.current) return;
     setError(null);
     setNotice(null);
-    if (activeMode === "feed" && typeof navigator !== "undefined" && !navigator.onLine) {
-      setError("You're offline. Live fetching needs internet; you can still import postings you saved earlier.");
+
+    const filters: JobicyFetchFilters = {
+      industry: industry || undefined,
+      geo: geo || undefined,
+      tag: tag.trim() || undefined,
+      limit,
+    };
+
+    if (!forceRefresh && isJobicyCacheFresh(jobicy.cache, filters)) {
+      busy.current = true;
+      try {
+        await runAnalysis(jobicy.cache!.jobs, jobicy.cache!.stats, filters, {
+          isMock: false,
+          cache: jobicy.cache,
+          fromCache: true,
+        });
+      } finally {
+        setPhase(null);
+        busy.current = false;
+      }
       return;
     }
-    if (activeMode === "import" && !paste.trim()) {
-      setError("Paste one or more Naukri postings (or load a .txt / .json export) first.");
+
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setError("You appear to be offline. Live Jobicy fetching requires an internet connection. Your previous catalog and market data remain intact, or you can load offline mock fixtures for testing.");
       return;
     }
+
     busy.current = true;
-    const filters: JobFilters = { role: role || undefined, location: location.trim() || undefined, keywords: keywords.trim() || undefined };
     try {
-      setPhase({ step: activeMode === "feed" ? "Fetching postings from the authorised Naukri feed…" : activeMode === "import" ? "Reading and cleaning your imported postings…" : "Loading demo postings…", pct: 15 });
+      setPhase({ step: "Fetching job postings from Jobicy…", pct: 15 });
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 25000);
+      const timer = setTimeout(() => ctrl.abort(), 25_000);
       let res: Response;
       try {
-        res = await fetch("/api/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: activeMode, filters, text: activeMode === "import" ? paste : undefined }), signal: ctrl.signal });
+        res = await fetch("/api/jobicy", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ filters, refresh: forceRefresh }),
+          signal: ctrl.signal,
+        });
       } finally {
         clearTimeout(timer);
       }
-      const data = (await res.json().catch(() => ({}))) as { jobs?: JobPosting[]; source?: JobSource; error?: string; stats?: { received: number; invalid: number; duplicates: number; filteredOut: number } };
-      if (!res.ok || !Array.isArray(data.jobs)) throw new Error(data.error ?? `Job request failed (${res.status}).`);
 
-      setPhase({ step: `Extracting skills from ${data.jobs.length} posting${data.jobs.length === 1 ? "" : "s"} locally…`, pct: 55 });
-      await new Promise((r) => setTimeout(r, 30));
-      const r = analyzeMarket(data.jobs, { active: market.active, filters, source: data.source ?? "naukri-import" });
-      r.duplicatesRemoved += data.stats?.duplicates ?? 0;
+      const data = (await res.json().catch(() => ({}))) as {
+        jobs?: JobicyJobRecord[];
+        stats?: { received: number; invalid: number; duplicates: number; missingDescription: number; pagesFetched: number };
+        error?: string;
+        cached?: boolean;
+      };
 
-      setPhase({ step: "Updating your local skill library…", pct: 90 });
-      setMarketReport(r);
-      setPicked(null);
-      const notes: string[] = [];
-      if (data.stats?.invalid) notes.push(`${data.stats.invalid} posting${data.stats.invalid === 1 ? " was" : "s were"} skipped as unreadable.`);
-      if (r.duplicatesRemoved) notes.push(`${r.duplicatesRemoved} duplicate${r.duplicatesRemoved === 1 ? "" : "s"} removed.`);
-      if (data.stats?.filteredOut) notes.push(`${data.stats.filteredOut} posting${data.stats.filteredOut === 1 ? "" : "s"} didn't match your filters.`);
-      if (r.jobsWithoutSkills) notes.push(`${r.jobsWithoutSkills} posting${r.jobsWithoutSkills === 1 ? " had" : "s had"} no recognisable skills.`);
-      if (!r.newDiscovered) notes.push("No new skills discovered — your library already covers these postings.");
-      setNotice(notes.join(" ") || null);
+      if (!res.ok || !Array.isArray(data.jobs)) {
+        throw new Error(data.error ?? `Jobicy request failed (HTTP ${res.status}).`);
+      }
+
+      const stats = data.stats ?? {
+        received: data.jobs.length,
+        invalid: 0,
+        duplicates: 0,
+        missingDescription: 0,
+        pagesFetched: 1,
+      };
+      const cacheEntry: JobicyCachedResult = {
+        queryKey: jobicyQueryKey(filters),
+        fetchedAt: new Date().toISOString(),
+        jobs: data.jobs,
+        stats,
+      };
+
+      await runAnalysis(data.jobs, stats, filters, {
+        isMock: false,
+        cache: cacheEntry,
+        fromCache: Boolean(data.cached),
+      });
     } catch (e) {
       const err = e as Error;
-      setError(err.name === "AbortError" ? "The request timed out. Your skill library was not changed." : `${err.message} Your skill library was not changed.`);
+      setError(
+        err.name === "AbortError"
+          ? "Jobicy request timed out. Your existing skills and previously cached market data were preserved."
+          : `${err.message} Your existing skills and previously cached market data were preserved.`,
+      );
     } finally {
       setPhase(null);
       busy.current = false;
     }
   };
 
-  const loadFile = async (f?: File) => {
-    if (!f) return;
-    if (f.size > 600_000) {
-      setError("That file is larger than 600 KB. Split it into smaller batches.");
-      return;
+  const loadMockFixture = async () => {
+    if (busy.current) return;
+    setError(null);
+    setNotice(null);
+    busy.current = true;
+    try {
+      setPhase({ step: "Loading offline mock fixtures…", pct: 20 });
+      await runAnalysis(
+        JOBICY_MOCK_FIXTURES,
+        { received: JOBICY_MOCK_FIXTURES.length, duplicates: 0, missingDescription: 0 },
+        { industry: industry || undefined, geo: geo || undefined, limit: JOBICY_MOCK_FIXTURES.length },
+        { isMock: true },
+      );
+    } finally {
+      setPhase(null);
+      busy.current = false;
     }
-    setPaste(await f.text());
-    setMode("import");
   };
 
-  const approve = () => {
-    const added = approveMarketSkills([...selected]);
+  const handleApproveIds = (ids: string[]) => {
+    if (!ids.length) return;
+    const addedToTwin = approveJobicySkills(ids);
     setPicked(null);
-    setNotice(
-      `Added ${selected.size} skill${selected.size === 1 ? "" : "s"} to your library as market-demand recommendations.` +
-        (added.length ? ` Your own resume/GitHub mentions ${added.join(", ")}, so ${added.length === 1 ? "it now appears" : "they now appear"} in your twin with that evidence.` : " None are marked as skills you have."),
-    );
+    setNotice({
+      tone: "success",
+      text:
+        `Approved ${ids.length} skill${ids.length === 1 ? "" : "s"} into CareerTwin's dynamic catalog.` +
+        (addedToTwin.length
+          ? ` Found in your own resume/GitHub: ${addedToTwin.join(", ")} (existing skill scores unchanged).`
+          : " User proficiency was not modified — market skills remain separate from proven user skills."),
+    });
   };
 
-  const rows = report?.rows.filter((r) => r.confidence === "high") ?? [];
-  const lowConf = report?.rows.filter((r) => r.confidence === "low") ?? [];
+  const handleRejectIds = (ids: string[]) => {
+    if (!ids.length) return;
+    rejectJobicySkills(ids);
+    setPicked(null);
+    setNotice({
+      tone: "info",
+      text: `Rejected ${ids.length} skill${ids.length === 1 ? "" : "s"} from the review queue.`,
+    });
+  };
+
+  const rows = analysis?.rows ?? [];
+  const visibleRows = topView === "all" ? rows : rows.slice(0, topView);
+  const chartRows = rows.slice(0, topView === 10 ? 10 : 20);
 
   return (
-    <div className="space-y-5">
+    <div id="jobicy-market" className="space-y-5">
+      {/* Control Card */}
       <Card
         title={
           <span className="flex items-center gap-2">
-            <RefreshCw className="h-4 w-4 text-violet-300" /> Market skills from Naukri
+            <Globe className="h-4 w-4 text-cyan-300" /> Dynamic Market Skills Updater (Jobicy Remote API)
           </span>
         }
-        action={<span className="text-xs text-slate-400">Last updated: {fmt(market.updatedAt)}</span>}
+        action={<span className="text-xs text-slate-400">Last updated: {fmtDate(jobicy.updatedAt)}</span>}
       >
-        <div className="grid gap-3 md:grid-cols-4">
-          <select className="input" value={role} onChange={(e) => setRole(e.target.value)} aria-label="Target role">
-            <option value="">Any role</option>
-            {ROLE_OPTIONS.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.title}
+        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-5">
+          <select
+            className="input"
+            value={industry}
+            onChange={(e) => setIndustry(e.target.value)}
+            aria-label="Jobicy job category"
+            disabled={!!phase}
+          >
+            {JOBICY_CATEGORIES.map((c) => (
+              <option key={c.slug || "all"} value={c.slug}>
+                {c.label}
               </option>
             ))}
           </select>
-          <input className="input" placeholder="Location, e.g. Bengaluru" value={location} onChange={(e) => setLocation(e.target.value)} aria-label="Location" />
-          <input className="input" placeholder="Keywords (optional)" value={keywords} onChange={(e) => setKeywords(e.target.value)} aria-label="Keywords" />
-          <Button onClick={run} loading={!!phase} disabled={!!phase}>
-            <RefreshCw className={clsx("h-4 w-4", phase && "hidden")} /> Update Skills from Naukri
+
+          <select
+            className="input"
+            value={geo}
+            onChange={(e) => setGeo(e.target.value)}
+            aria-label="Jobicy location filter"
+            disabled={!!phase}
+          >
+            {JOBICY_LOCATIONS.map((l) => (
+              <option key={l.slug || "any"} value={l.slug}>
+                {l.label}
+              </option>
+            ))}
+          </select>
+
+          <input
+            className="input"
+            placeholder="Keyword tag (e.g. python, react)"
+            value={tag}
+            onChange={(e) => setTag(e.target.value)}
+            aria-label="Keyword tag filter"
+            disabled={!!phase}
+          />
+
+          <select
+            className="input"
+            value={limit}
+            onChange={(e) => setLimit(Number(e.target.value))}
+            aria-label="Number of jobs to analyze"
+            disabled={!!phase}
+          >
+            {JOBICY_LIMIT_OPTIONS.map((n) => (
+              <option key={n} value={n}>
+                Analyze up to {n} jobs
+              </option>
+            ))}
+          </select>
+
+          <Button onClick={() => fetchFromJobicy(false)} loading={!!phase} disabled={!!phase}>
+            <RefreshCw className={clsx("h-4 w-4", phase && "hidden")} /> Update Skills from Jobicy
           </Button>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
-          <span className="text-slate-500">Source:</span>
-          {(
-            [
-              ["feed", "Authorised feed", !feed?.feedConfigured],
-              ["import", "Paste / import Naukri postings", false],
-              ["demo", "Demo data", false],
-            ] as const
-          ).map(([m, label, disabled]) => (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
+          <div className="flex flex-wrap items-center gap-2">
             <button
-              key={m}
-              disabled={disabled || !!phase}
-              onClick={() => setMode(m)}
-              title={disabled ? "No authorised Naukri feed is configured on this server (NAUKRI_FEED_URL)." : undefined}
-              className={clsx("rounded-full px-3 py-1 ring-1 transition disabled:cursor-not-allowed disabled:opacity-40", activeMode === m ? "bg-violet-500/20 text-violet-100 ring-violet-400/40" : "text-slate-300 ring-white/10 hover:bg-white/5")}
+              type="button"
+              onClick={() => fetchFromJobicy(true)}
+              disabled={!!phase}
+              className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2.5 py-1 text-slate-300 transition hover:bg-white/5 disabled:opacity-40"
             >
-              {label}
+              <RotateCcw className="h-3 w-3" /> Force live refresh
             </button>
-          ))}
+            <button
+              type="button"
+              onClick={loadMockFixture}
+              disabled={!!phase}
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-400/20 px-2.5 py-1 text-amber-200/90 transition hover:bg-amber-500/10 disabled:opacity-40"
+            >
+              <Database className="h-3 w-3" /> Load offline mock fixture
+            </button>
+          </div>
+          <div>
+            Source:{" "}
+            <a
+              href={JOBICY_ATTRIBUTION.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-0.5 text-cyan-300 hover:underline"
+            >
+              Jobicy Public Remote Jobs API <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
         </div>
 
-        {feed && !feed.feedConfigured && activeMode !== "demo" && <p className="mt-3 text-xs leading-relaxed text-slate-400">{feed.policy}</p>}
-
-        {activeMode === "import" && (
-          <div className="mt-3 space-y-2">
-            <textarea
-              className="input h-40 font-mono text-xs"
-              placeholder={"Paste postings copied from naukri.com. Separate postings with a line of ---\n\nJob Title: Backend Developer\nCompany: …\nLocation: Bengaluru\nExperience: 0-2 Yrs\nKey Skills: Java, Spring Boot, Kafka\n<job description>\n---\n…"}
-              value={paste}
-              onChange={(e) => setPaste(e.target.value)}
-            />
-            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-violet-300 hover:text-violet-200">
-              <FileUp className="h-3.5 w-3.5" /> Load a .txt or .json export
-              <input type="file" accept=".txt,.json,text/plain,application/json" className="hidden" onChange={(e) => loadFile(e.target.files?.[0])} />
-            </label>
-          </div>
-        )}
+        <div className="mt-3 rounded-xl border border-white/10 bg-white/[0.02] px-3 py-2 text-xs leading-relaxed text-slate-400">
+          <strong className="text-slate-300">Scope &amp; attribution:</strong> {JOBICY_ATTRIBUTION.notice} Skill extraction runs 100% locally in TypeScript without sending job data to external LLMs.
+        </div>
 
         {phase && (
           <div className="mt-4" role="status" aria-live="polite">
-            <div className="mb-1 text-xs text-slate-300">{phase.step}</div>
+            <div className="mb-1 flex justify-between text-xs text-slate-300">
+              <span>{phase.step}</span>
+              <span>{phase.pct}%</span>
+            </div>
             <Bar value={phase.pct} />
           </div>
         )}
+
         {error && (
-          <div className="mt-4 flex items-start gap-2 rounded-xl border border-rose-400/30 bg-rose-500/10 p-3 text-sm text-rose-100">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> {error}
+          <div className="mt-4 flex items-start gap-2 rounded-xl border border-rose-400/30 bg-rose-500/10 p-3 text-sm text-rose-100" role="alert">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{error}</span>
           </div>
         )}
-        {market.loadError && <div className="mt-4 rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-xs text-amber-100">{market.loadError}</div>}
-        {notice && <div className="mt-4 rounded-xl border border-white/10 bg-white/[0.03] p-3 text-xs text-slate-300">{notice}</div>}
+
+        {jobicy.loadError && (
+          <div className="mt-4 flex items-start gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-xs text-amber-100">
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{jobicy.loadError}</span>
+          </div>
+        )}
+
+        {notice && (
+          <div
+            className={clsx(
+              "mt-4 flex items-start gap-2 rounded-xl border p-3 text-xs",
+              notice.tone === "success"
+                ? "border-emerald-400/30 bg-emerald-500/10 text-emerald-100"
+                : "border-white/10 bg-white/[0.03] text-slate-300",
+            )}
+          >
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{notice.text}</span>
+          </div>
+        )}
       </Card>
 
-      {report && (
-        <>
-          <Card
-            title="Update summary"
-            action={
-              <Badge tone={report.demo ? "amber" : "cyan"}>
-                {report.demo ? "DEMO DATA" : "Source"}: {SOURCE_LABEL[report.source]}
-              </Badge>
-            }
-          >
-            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-              <Stat label="Jobs analysed" value={report.jobsAnalyzed} />
-              <Stat label="Existing skills matched" value={report.existingMatched} />
-              <Stat label="New skills discovered" value={report.newDiscovered} />
-              <Stat label="Duplicates removed" value={report.duplicatesRemoved} />
+      {/* Summary after fetching */}
+      {analysis && (
+        <Card
+          title="Jobicy Market Analysis Summary"
+          action={
+            <div className="flex items-center gap-2">
+              {analysis.isMock ? (
+                <Badge tone="amber">MOCK FIXTURE DATA (NOT FROM JOBICY)</Badge>
+              ) : (
+                <Badge tone="cyan">Source: Jobicy Remote Feed</Badge>
+              )}
+              <span className="text-xs text-slate-400">{fmtDate(analysis.at)}</span>
             </div>
-            <div className="mt-4 text-xs text-slate-400">
-              Filters: {report.filters.role ? ROLE_BY_ID.get(report.filters.role)?.title : "any role"} · {report.filters.location ?? "any location"}
-              {report.filters.keywords ? ` · “${report.filters.keywords}”` : ""} · analysed {fmt(report.at)}
-            </div>
-            <div className="mt-4">
-              <div className="mb-2 text-xs font-medium uppercase tracking-wider text-slate-500">Top 10 most demanded</div>
-              <div className="flex flex-wrap gap-2">
-                {rows.slice(0, 10).map((r) => (
-                  <Badge key={r.key} tone={r.kind === "new" ? "violet" : "slate"}>
-                    {r.name} · {r.share}%
-                  </Badge>
-                ))}
-              </div>
-            </div>
-            {report.soft.length > 0 && (
-              <div className="mt-4 text-xs text-slate-400">
-                Soft skills asked for: {report.soft.map((s) => `${s.name} (${s.share}%)`).join(", ")}
-              </div>
-            )}
-          </Card>
+          }
+        >
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
+            <Stat label="Total jobs retrieved" value={analysis.totalJobsRetrieved} />
+            <Stat label="Unique jobs analyzed" value={analysis.uniqueJobsAnalyzed} />
+            <Stat label="Distinct skills found" value={analysis.totalDistinctSkills} />
+            <Stat label="Existing skills matched" value={analysis.existingSkillsMatched} />
+            <Stat label="New skills discovered" value={analysis.newSkillsDiscovered} />
+            <Stat label="Awaiting approval" value={jobicy.pending.length} />
+          </div>
 
-          <Card
-            title={
-              <span className="flex items-center gap-2">
-                <Library className="h-4 w-4 text-violet-300" /> Review new skills before adding them
-              </span>
-            }
-          >
-            {market.pending.length ? (
-              <>
-                <p className="mb-3 text-xs text-slate-400">
-                  These appeared in the postings but are not in CareerTwin&apos;s 87-skill base catalog. Adding them lets the engine recognise them in resumes and job descriptions. They are recorded as market demand, not as skills you have.
-                </p>
-                <div className="grid gap-2 md:grid-cols-2">
-                  {market.pending.map((p) => (
-                    <label key={p.key} className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-sm">
-                      <span className="flex items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={selected.has(p.key)}
-                          onChange={(e) => {
-                            const next = new Set(selected);
-                            if (e.target.checked) next.add(p.key);
-                            else next.delete(p.key);
-                            setPicked(next);
-                          }}
-                        />
-                        <span className="text-white">{p.name}</span>
-                        <span className="text-[11px] text-slate-500">{p.cat}</span>
-                      </span>
-                      <span className="text-xs text-slate-400">
-                        {p.jobs} job{p.jobs === 1 ? "" : "s"} · {p.share}%
-                      </span>
-                    </label>
-                  ))}
-                </div>
-                <div className="mt-3 flex gap-2">
-                  <Button onClick={approve} disabled={!selected.size}>
-                    <CheckCircle2 className="h-4 w-4" /> Add {selected.size} to library
-                  </Button>
-                  <Button variant="ghost" onClick={() => {
-                      dismissMarketSkills([...selected]);
-                      setPicked(null);
-                    }} disabled={!selected.size}>
-                    Dismiss selected
-                  </Button>
-                </div>
-              </>
-            ) : (
-              <p className="text-sm text-slate-400">Nothing waiting for review.</p>
-            )}
-            {lowConf.length > 0 && (
-              <p className="mt-3 text-[11px] text-slate-500">
-                Seen in only one posting, so not suggested yet: {lowConf.slice(0, 15).map((r) => r.name).join(", ")}
-                {lowConf.length > 15 ? "…" : ""}
-              </p>
-            )}
-          </Card>
-        </>
+          <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
+            <span>Duplicates removed: {analysis.duplicatesRemoved}</span>
+            <span>Category: {JOBICY_CATEGORIES.find((c) => c.slug === (analysis.filters.industry ?? ""))?.label ?? analysis.filters.industry}</span>
+            <span>Location: {JOBICY_LOCATIONS.find((l) => l.slug === (analysis.filters.geo ?? ""))?.label ?? analysis.filters.geo}</span>
+            {analysis.filters.tag && <span>Tag: “{analysis.filters.tag}”</span>}
+          </div>
+
+          {analysis.softSkills.length > 0 && (
+            <div className="mt-3 text-xs text-slate-400">
+              <span className="text-slate-300">Professional / soft skills requested:</span>{" "}
+              {analysis.softSkills.map((s) => `${s.name} (${s.demandPercentage}%)`).join(", ")}
+            </div>
+          )}
+        </Card>
       )}
 
-      {market.active.length > 0 && (
-        <Card title={`Your market-skill library (${market.active.length} added on top of 87 base skills)`}>
+      {/* Skill Approval Workflow */}
+      {analysis && (
+        <Card
+          title={
+            <span className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-violet-300" /> Review &amp; Approve Newly Discovered Skills
+            </span>
+          }
+          action={
+            <Badge tone="amber">Market Demand – Not Yet Verified</Badge>
+          }
+        >
+          {jobicy.pending.length > 0 ? (
+            <>
+              <p className="mb-3 text-xs leading-relaxed text-slate-400">
+                These skills appeared in multiple analyzed postings (or in our market taxonomy) and are not part of CareerTwin&apos;s original 87 skills. Approving adds them to your dynamic market catalog for Roadmap, Gap Detector, and ATS matching — <strong className="text-slate-300">without</strong> marking them as skills you possess.
+              </p>
+
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                <Button onClick={() => handleApproveIds([...selected])} disabled={!selected.size}>
+                  <CheckCircle2 className="h-4 w-4" /> Approve selected ({selected.size})
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => handleApproveIds(jobicy.pending.map((p) => p.id))}
+                >
+                  Approve all ({jobicy.pending.length})
+                </Button>
+                <Button variant="ghost" onClick={() => handleRejectIds([...selected])} disabled={!selected.size}>
+                  Reject selected
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => setPicked(selected.size === jobicy.pending.length ? new Set() : new Set(jobicy.pending.map((p) => p.id)))}
+                  className="ml-auto text-xs text-violet-300 hover:underline"
+                >
+                  {selected.size === jobicy.pending.length ? "Deselect all" : "Select all"}
+                </button>
+              </div>
+
+              <div className="grid gap-2.5 md:grid-cols-2">
+                {jobicy.pending.map((skill) => (
+                  <PendingSkillCard
+                    key={skill.id}
+                    skill={skill}
+                    checked={selected.has(skill.id)}
+                    onToggle={(checked) => {
+                      const next = new Set(selected);
+                      if (checked) next.add(skill.id);
+                      else next.delete(skill.id);
+                      setPicked(next);
+                    }}
+                    onApprove={() => handleApproveIds([skill.id])}
+                    onReject={() => handleRejectIds([skill.id])}
+                  />
+                ))}
+              </div>
+            </>
+          ) : (
+            <p className="text-sm text-slate-400">
+              No newly discovered skills awaiting approval right now.
+              {jobicy.rejectedIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={clearRejectedJobicySkills}
+                  className="ml-2 text-xs text-violet-300 hover:underline"
+                >
+                  Reset {jobicy.rejectedIds.length} rejected skill{jobicy.rejectedIds.length === 1 ? "" : "s"}
+                </button>
+              )}
+            </p>
+          )}
+
+          {analysis.lowConfidenceTerms.length > 0 && (
+            <p className="mt-3 text-[11px] text-slate-500">
+              Single-posting candidates (seen in only 1 posting, held back from approval):{" "}
+              {analysis.lowConfidenceTerms
+                .slice(0, 15)
+                .map((t) => t.name)
+                .join(", ")}
+              {analysis.lowConfidenceTerms.length > 15 ? "…" : ""}
+            </p>
+          )}
+        </Card>
+      )}
+
+      {/* Active Dynamic Catalog */}
+      {jobicy.active.length > 0 && (
+        <Card
+          title={
+            <span className="flex items-center gap-2">
+              <Library className="h-4 w-4 text-cyan-300" /> Active Dynamic Skill Catalog (87 base + {jobicy.active.length} approved market skills)
+            </span>
+          }
+        >
+          <p className="mb-3 text-xs text-slate-400">
+            Persisted in browser localStorage. Available to Career Roadmap, JD Gap Detector, Digital Twin evidence matching, and ATS Simulator without altering the original 87-skill catalog or inflating user proficiency.
+          </p>
           <div className="flex flex-wrap gap-2">
-            {market.active.map((a) => (
-              <span key={a.key} className="inline-flex items-center gap-1.5 rounded-full bg-white/5 px-3 py-1 text-xs text-slate-200 ring-1 ring-white/10" title={`Source: ${SOURCE_LABEL[a.source]} · first seen ${fmt(a.firstSeen)} · updated ${fmt(a.lastUpdated)}`}>
-                {a.name}
-                <span className="text-slate-500">{a.share}%</span>
-                {a.source === "demo" && <span className="text-amber-300">demo</span>}
-                <button aria-label={`Remove ${a.name}`} onClick={() => removeMarketSkill(a.key)} className="text-slate-500 hover:text-rose-300">
+            {jobicy.active.map((a) => (
+              <span
+                key={a.id}
+                className="inline-flex items-center gap-1.5 rounded-full bg-cyan-500/10 px-3 py-1 text-xs text-cyan-100 ring-1 ring-cyan-400/25"
+                title={`Category: ${a.cat} · Source: ${a.source} · Demand: ${a.demandPercentage}% (${a.jobCount} jobs) · Updated: ${fmtDate(a.lastUpdated)}`}
+              >
+                <span className="font-medium">{a.name}</span>
+                <span className="text-cyan-300/80">{a.demandPercentage}%</span>
+                <span className="text-[10px] text-slate-400">· {a.source}</span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${a.name}`}
+                  onClick={() => removeJobicySkill(a.id)}
+                  className="text-slate-400 hover:text-rose-300"
+                >
                   <X className="h-3 w-3" />
                 </button>
               </span>
@@ -308,90 +557,230 @@ export function MarketSkills({ defaultRole }: { defaultRole?: string }) {
         </Card>
       )}
 
-      {report && rows.length > 0 && (
+      {/* Current Market Skill Demand Dashboard */}
+      {analysis && rows.length > 0 && (
         <Card
           title={
             <span className="flex items-center gap-2">
-              <TrendingUp className="h-4 w-4 text-violet-300" /> Current Market Skill Demand
+              <BarChart3 className="h-4 w-4 text-violet-300" /> Current Market Skill Demand
             </span>
           }
-          action={<span className="text-xs text-slate-400">{report.jobsAnalyzed} postings{report.demo ? " · demo data" : ""}</span>}
+          action={
+            <div className="flex items-center gap-1.5 text-xs">
+              {([10, 20, "all"] as const).map((v) => (
+                <button
+                  key={String(v)}
+                  type="button"
+                  onClick={() => setTopView(v)}
+                  className={clsx(
+                    "rounded-lg px-2.5 py-1 ring-1 transition",
+                    topView === v
+                      ? "bg-violet-500/20 text-violet-100 ring-violet-400/40"
+                      : "text-slate-400 ring-white/10 hover:bg-white/5",
+                  )}
+                >
+                  {v === "all" ? `All (${rows.length})` : `Top ${v}`}
+                </button>
+              ))}
+            </div>
+          }
         >
+          <p className="mb-4 text-xs text-slate-400">
+            Based on <strong className="text-slate-200">{analysis.uniqueJobsAnalyzed}</strong> unique remote postings
+            {analysis.isMock ? " (mock fixture data)" : " from Jobicy's recent 7-day remote dataset"} · Updated {fmtDate(analysis.at)}. These figures reflect this Jobicy remote-job sample, not the entire employment market, and single-snapshot counts do not imply historical trend direction.
+          </p>
+
+          {/* Horizontal Demand Chart */}
+          <div className="mb-6 rounded-xl border border-white/10 bg-black/20 p-4">
+            <div className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-400">
+              Horizontal Demand Chart (Top {chartRows.length})
+            </div>
+            <div className="space-y-2">
+              {chartRows.map((r) => (
+                <div key={r.id} className="grid grid-cols-[140px_1fr_56px] items-center gap-3 text-xs">
+                  <div className="flex items-center gap-1.5 truncate text-slate-200" title={r.name}>
+                    <span className={clsx("h-2 w-2 shrink-0 rounded-full", r.origin === "new" ? "bg-violet-400" : r.origin === "approved-market" ? "bg-cyan-400" : "bg-emerald-400")} />
+                    <span className="truncate">{r.name}</span>
+                  </div>
+                  <div className="h-2.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
+                    <div
+                      className={clsx(
+                        "h-full rounded-full transition-all duration-500",
+                        r.origin === "new" ? "bg-violet-400" : r.origin === "approved-market" ? "bg-cyan-400" : "bg-emerald-400",
+                      )}
+                      style={{ width: `${Math.max(2, Math.min(100, r.demandPercentage))}%` }}
+                    />
+                  </div>
+                  <div className="text-right font-mono tabular-nums text-slate-300">{r.demandPercentage}%</div>
+                </div>
+              ))}
+            </div>
+            <div className="mt-3 flex flex-wrap gap-4 text-[11px] text-slate-400">
+              <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-emerald-400" /> Existing (87-skill catalog)</span>
+              <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-cyan-400" /> Approved market skill</span>
+              <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-violet-400" /> Newly discovered</span>
+            </div>
+          </div>
+
+          {/* Ranked Table */}
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="text-left text-xs uppercase tracking-wider text-slate-500">
                 <tr>
+                  <th className="py-2 pr-3">Rank</th>
                   <th className="py-2 pr-3">Skill</th>
-                  <th className="py-2 pr-3 text-right">Jobs requiring it</th>
-                  <th className="w-1/3 py-2 pr-3">Demand</th>
-                  <th className="py-2">Signal</th>
+                  <th className="py-2 pr-3 text-right">Jobs mentioning skill</th>
+                  <th className="w-1/4 py-2 pr-3">Demand</th>
+                  <th className="py-2 pr-3 text-right">Companies</th>
+                  <th className="py-2">Classification</th>
                 </tr>
               </thead>
               <tbody>
-                {(showAll ? rows : rows.slice(0, 20)).map((r) => (
-                  <tr key={r.key} className="border-t border-white/5">
-                    <td className="py-2 pr-3 text-white">{r.name}</td>
-                    <td className="py-2 pr-3 text-right tabular-nums text-slate-300">{r.jobs}</td>
-                    <td className="py-2 pr-3">
+                {visibleRows.map((r) => (
+                  <tr key={r.id} className="border-t border-white/5">
+                    <td className="py-2.5 pr-3 font-mono text-xs text-slate-400">{r.rank}</td>
+                    <td className="py-2.5 pr-3">
+                      <div className="font-medium text-white">{r.name}</div>
+                      <div className="text-[11px] text-slate-500">{r.cat}</div>
+                    </td>
+                    <td className="py-2.5 pr-3 text-right tabular-nums text-slate-300">{r.jobCount}</td>
+                    <td className="py-2.5 pr-3">
                       <div className="flex items-center gap-2">
                         <div className="flex-1">
-                          <Bar value={r.share} />
+                          <Bar value={r.demandPercentage} />
                         </div>
-                        <span className="w-10 text-right text-xs tabular-nums text-slate-400">{r.share}%</span>
+                        <span className="w-12 text-right font-mono text-xs tabular-nums text-slate-300">{r.demandPercentage}%</span>
                       </div>
                     </td>
-                    <td className="py-2">
-                      <Signals row={r} />
+                    <td className="py-2.5 pr-3 text-right tabular-nums text-slate-400">{r.distinctCompanyCount}</td>
+                    <td className="py-2.5">
+                      <DemandSignals row={r} />
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-          {rows.length > 20 && (
-            <button className="mt-3 text-xs text-violet-300" onClick={() => setShowAll(!showAll)}>
-              {showAll ? "Show top 20" : `Show all ${rows.length} skills`}
-            </button>
-          )}
-          {report.lowDemand.length > 0 && (
-            <p className="mt-4 text-xs text-slate-400">
-              <span className="text-slate-300">Low demand in these postings{report.filters.role ? ` for ${ROLE_BY_ID.get(report.filters.role)?.title}` : ""}:</span> {report.lowDemand.map((l) => `${l.name} (${l.share}%)`).join(", ")}
-            </p>
-          )}
-          {report.byRole.length > 1 && (
-            <div className="mt-5 grid gap-3 md:grid-cols-3">
-              {report.byRole.slice(0, 6).map((g) => (
-                <div key={g.id} className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-                  <div className="text-sm font-medium text-white">{g.title}</div>
-                  <div className="mb-1 text-[11px] text-slate-500">
-                    {g.jobs} posting{g.jobs === 1 ? "" : "s"}
+
+          {/* Skills by Job Category */}
+          {analysis.byCategory.length > 0 && (
+            <div className="mt-6">
+              <div className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                <Layers className="h-3.5 w-3.5 text-cyan-300" /> Skills by Jobicy Category
+              </div>
+              <div className="grid gap-3 md:grid-cols-3">
+                {analysis.byCategory.slice(0, 6).map((catGroup) => (
+                  <div key={catGroup.category} className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
+                    <div className="text-sm font-medium text-white">{catGroup.category}</div>
+                    <div className="mb-1.5 text-[11px] text-slate-500">
+                      {catGroup.jobCount} posting{catGroup.jobCount === 1 ? "" : "s"}
+                    </div>
+                    <div className="text-xs text-slate-300">
+                      {catGroup.topSkills.map((s) => `${s.name} (${s.demandPercentage}%)`).join(" · ") || "No skills extracted"}
+                    </div>
                   </div>
-                  <div className="text-xs text-slate-300">{g.top.map((t) => `${t.name} ${t.share}%`).join(" · ")}</div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
           )}
+
+          {/* Traceable Jobicy Postings */}
           <details className="mt-5 text-xs text-slate-400">
-            <summary className="cursor-pointer text-slate-300">Postings analysed ({report.jobs.length})</summary>
-            <ul className="mt-2 space-y-1.5">
-              {report.jobs.map((j) => (
-                <li key={j.id}>
-                  <span className="text-slate-200">{j.title}</span>
-                  {j.company && ` · ${j.company}`}
-                  {j.location && ` · ${j.location}`}
-                  {j.experience && ` · ${j.experience}`}
-                  {j.url && (
-                    <a href={j.url} target="_blank" rel="noopener noreferrer nofollow" className="ml-1 inline-flex items-center gap-0.5 text-violet-300">
-                      view <ExternalLink className="h-3 w-3" />
-                    </a>
-                  )}
-                  <div className="text-[11px] text-slate-500">{j.skills.join(", ") || "no recognisable skills"}</div>
+            <summary className="cursor-pointer text-slate-300 hover:text-white">
+              View {analysis.jobs.length} analyzed Jobicy posting{analysis.jobs.length === 1 ? "" : "s"} &amp; source links
+            </summary>
+            <ul className="mt-3 space-y-2">
+              {analysis.jobs.map((j) => (
+                <li key={j.id} className="rounded-lg border border-white/5 bg-black/20 p-2.5">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="font-medium text-slate-200">{j.title}</span>
+                    {j.company && <span className="text-slate-400">· {j.company}</span>}
+                    {j.location && <span className="text-slate-500">· {j.location}</span>}
+                    {j.categories[0] && <Badge tone="slate">{j.categories[0]}</Badge>}
+                    {j.url && (
+                      <a
+                        href={j.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="ml-auto inline-flex items-center gap-1 text-cyan-300 hover:underline"
+                      >
+                        Jobicy listing <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-500">
+                    Extracted skills: {j.skills.join(", ") || "no recognizable skills"}
+                  </div>
                 </li>
               ))}
             </ul>
           </details>
         </Card>
       )}
+    </div>
+  );
+}
+
+function PendingSkillCard({
+  skill,
+  checked,
+  onToggle,
+  onApprove,
+  onReject,
+}: {
+  skill: DynamicMarketSkill;
+  checked: boolean;
+  onToggle: (v: boolean) => void;
+  onApprove: () => void;
+  onReject: () => void;
+}) {
+  return (
+    <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
+      <div className="flex items-start justify-between gap-2">
+        <label className="flex cursor-pointer items-start gap-2.5">
+          <input
+            type="checkbox"
+            className="mt-1"
+            checked={checked}
+            onChange={(e) => onToggle(e.target.checked)}
+          />
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium text-white">{skill.name}</span>
+              <Badge tone="slate">{skill.cat}</Badge>
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
+              <span>{skill.jobCount} job{skill.jobCount === 1 ? "" : "s"} ({skill.demandPercentage}%)</span>
+              <span className="inline-flex items-center gap-1">
+                <Building2 className="h-3 w-3" /> {skill.distinctCompanyCount} compan{skill.distinctCompanyCount === 1 ? "y" : "ies"}
+              </span>
+            </div>
+            {skill.associatedCategories.length > 0 && (
+              <div className="mt-1 text-[11px] text-slate-500">
+                Categories: {skill.associatedCategories.slice(0, 3).join(", ")}
+              </div>
+            )}
+          </div>
+        </label>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={onApprove}
+            title={`Approve ${skill.name}`}
+            className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-2 py-1 text-xs text-emerald-200 hover:bg-emerald-500/20"
+          >
+            <Check className="h-3 w-3" /> Approve
+          </button>
+          <button
+            type="button"
+            onClick={onReject}
+            title={`Reject ${skill.name}`}
+            className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2 py-1 text-xs text-slate-400 hover:border-rose-400/30 hover:text-rose-200"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -405,18 +794,14 @@ function Stat({ label, value }: { label: string; value: number }) {
   );
 }
 
-function Signals({ row }: { row: MarketRow }) {
+function DemandSignals({ row }: { row: JobicyDemandRow }) {
   return (
     <div className="flex flex-wrap gap-1">
-      {row.kind === "new" && <Badge tone="violet">New</Badge>}
-      {row.kind === "market" && <Badge tone="cyan">In your library</Badge>}
-      {row.kind !== "new" && row.share >= 30 && <Badge tone="green">High demand</Badge>}
-      {row.kind !== "new" && row.share < 10 && <Badge tone="slate">Low demand</Badge>}
-      {row.trending && (
-        <Badge tone="amber">
-          <Flame className="h-3 w-3" /> Trending
-        </Badge>
-      )}
+      {row.origin === "existing" && <Badge tone="green">Existing (87)</Badge>}
+      {row.origin === "approved-market" && <Badge tone="cyan">Approved Market</Badge>}
+      {row.origin === "new" && <Badge tone="violet">New · Not Yet Verified</Badge>}
+      {row.isHighDemand && <Badge tone="amber">High demand</Badge>}
+      {row.isEmerging && <Badge tone="violet">Emerging</Badge>}
     </div>
   );
 }

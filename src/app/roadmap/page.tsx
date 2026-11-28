@@ -20,7 +20,7 @@ const CYCLE: RoadStatus[] = ["missing", "learning", "learned"];
 
 export default function RoadmapPage() {
   const hydrated = useHydrated();
-  const { twin, roadmap, setRoadStatus, market } = useApp();
+  const { twin, roadmap, setRoadStatus, market, jobicy } = useApp();
   const [roleId, setRoleId] = useState<string | null>(null);
 
   if (!hydrated) return null;
@@ -33,7 +33,11 @@ export default function RoadmapPage() {
     );
 
   const id = roleId ?? twin.targetRole;
-  const map = roadmapFor(twin, id, roadmap[id], demandFor(market.active));
+  const combinedMarket = [
+    ...demandFor(market.active),
+    ...jobicy.active.map((m) => ({ name: m.name, share: Math.round(m.demandPercentage), roles: m.roles })),
+  ];
+  const map = roadmapFor(twin, id, roadmap[id], combinedMarket);
   const columns = [...map.pillars.map((p) => ({ ...p, market: false })), ...(map.market.length ? [{ name: "Market demand", skills: map.market, market: true }] : [])];
   const cols = columns.length;
   const projectsDone = map.progress >= 70;
@@ -63,7 +67,7 @@ export default function RoadmapPage() {
                 <div className="h-5 w-px bg-violet-400/50" />
                 <div className={clsx("w-full rounded-xl border py-2 text-center text-sm font-semibold text-white", p.market ? "border-cyan-400/30 bg-cyan-500/10" : "border-white/15 bg-white/5")}>
                   {p.name}
-                  {p.market && <div className="text-[10px] font-normal text-cyan-200/80">from Naukri postings · not counted in progress</div>}
+                  {p.market && <div className="text-[10px] font-normal text-cyan-200/80">from market demand · not counted in progress</div>}
                 </div>
                 <div className="h-3 w-px bg-white/15" />
                 <div className="w-full space-y-2">
